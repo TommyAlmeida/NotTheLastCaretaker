@@ -550,6 +550,21 @@ boatOf = function(comp)
   return false
 end
 
+-- the boat an object is on: the one it is attached to, else one it is within reach of (same reach as for the player)
+function W.boatUnder(a)
+  if not boats then return end
+  local reg = byAddr[a:GetAddress()]
+  if reg and reg.boat then return end -- a boat is not on itself
+  local root = a.RootComponent
+  local k = ok(root) and boatOf(root) or nil
+  if k then return k end
+  local l = a:K2_GetActorLocation()
+  for key in pairs(boats.boats) do
+    local t = boatPose(key)
+    if t and math.abs(t.x - l.X) < 3500 and math.abs(t.y - l.Y) < 3500 and math.abs(t.z - l.Z) < 2500 then return key end
+  end
+end
+
 function W.deckOf(p, vehicle, now)
   return (try(function()
     if not boats then return end
@@ -804,10 +819,18 @@ function api.pose(a)
   return (try(function()
     if not ok(a) then return end
     local r = pose(a)
-    local t = deckKey and boatPose(deckKey)
+    -- The boat the OBJECT is on decides, not the one the player stands on: a thing built on the boat while the
+    -- player was on the pier, in the air or standing on a crate went out in world coordinates, and on the other PC
+    -- it stayed behind, floating, when the boat moved.
+    local key = W.boatUnder(a)
+    if not key and deckKey and ok(pawn) then
+      local l, p = a:K2_GetActorLocation(), pawn:K2_GetActorLocation()
+      if (l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2 < 1500 * 1500 then key = deckKey end
+    end
+    local t = key and boatPose(key)
     if t then
       local x, y, z, yaw = Boats.toDeck(t, tonumber(r.x), tonumber(r.y), tonumber(r.z), tonumber(r.w))
-      r.x, r.y, r.z, r.w, r.f = string.format("%.2f", x), string.format("%.2f", y), string.format("%.2f", z), string.format("%.2f", yaw), deckKey
+      r.x, r.y, r.z, r.w, r.f = string.format("%.2f", x), string.format("%.2f", y), string.format("%.2f", z), string.format("%.2f", yaw), key
     end
     return r
   end))
