@@ -5,7 +5,9 @@ param([ValidateSet('H','C')][string]$Role, [string]$Ip, [int]$Port = 27015, [str
   [string]$Name, [string]$Save, [string]$Receive, [switch]$Strict, [string]$SaveRoot = (Join-Path $env:LOCALAPPDATA 'Voyage\Saved\SaveGames'))
 $Dir = (Resolve-Path $Dir).Path
 if (-not $Role) { $Role = if ((Read-Host '[H]ost or [J]oin?') -match '^[hH]') { 'H' } else { 'C' } }
-if ($Role -eq 'C' -and -not $Ip) { $Ip = Read-Host "Host address (IP or name)" }
+if ($Role -eq 'C' -and -not $Ip) { $Ip = Read-Host "Host address (IP or name, with :port if it is not $Port)" }
+# an address typed with its port, for example 0.tcp.ngrok.io:12345 or tcp://0.tcp.ngrok.io:12345
+if ($Ip -and $Ip.Trim() -match '^(?:[A-Za-z][A-Za-z0-9+.\-]*://)?([^:/\s]+)(?::(\d{1,5}))?/?$') { $Ip = $Matches[1]; if ($Matches[2]) { $Port = [int]$Matches[2] } }
 if (-not $Password -and $env:COOP_PASSWORD) { $Password = $env:COOP_PASSWORD }
 if (-not $Password) { $Password = Read-Host "Password (the same for both players)" }
 
