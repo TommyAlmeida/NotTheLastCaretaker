@@ -209,14 +209,19 @@ namespace NotTheLastCaretaker
             var cb = F<ComboBox>("Saves");
             cb.Items.Clear();
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Voyage", "Saved", "SaveGames");
-            DirectoryInfo best = null; DateTime bestT = DateTime.MinValue;
+            // The game reads the folder of the Steam account that is logged in. Steam touches steam_autocloud.vdf there at
+            // every start, so that is the folder to trust; the newest save only decides when no folder has that file.
+            // (An old account's folder can hold newer saves than a new player's still empty one.)
+            DirectoryInfo best = null; DateTime bestV = DateTime.MinValue, bestT = DateTime.MinValue;
             if (Directory.Exists(root))
                 foreach (var d in new DirectoryInfo(root).GetDirectories())
                 {
                     if (!Regex.IsMatch(d.Name, "^\\d{17}$")) continue;
+                    var vdf = new FileInfo(Path.Combine(d.FullName, "steam_autocloud.vdf"));
+                    var v = vdf.Exists ? vdf.LastWriteTime : DateTime.MinValue;
                     var fs = d.GetFiles("*.sav");
                     var t = fs.Length > 0 ? fs.Max(f => f.LastWriteTime) : DateTime.MinValue;
-                    if (best == null || t > bestT) { best = d; bestT = t; }
+                    if (best == null || v > bestV || (v == bestV && t > bestT)) { best = d; bestV = v; bestT = t; }
                 }
             if (best == null) { cb.Items.Add(new SaveItem { Slot = "N", Label = "No saves yet: start the game once" }); cb.SelectedIndex = 0; return; }
             userDir = best.Name;

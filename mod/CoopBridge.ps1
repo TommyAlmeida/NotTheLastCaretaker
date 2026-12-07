@@ -44,8 +44,13 @@ $exe = Join-Path $Dir 'VoyageSteam-Win64-Shipping.exe'
 $gameVersion = if (Test-Path $exe) { [string](Get-Item $exe).Length } else { '0' }
 
 # saves
+# The game reads the folder of the Steam account that is logged in. Steam touches steam_autocloud.vdf there at every
+# start, so that folder wins; the newest save only decides when no folder has that file.
 $userDir = Get-ChildItem $SaveRoot -Directory -ErrorAction SilentlyContinue | Where-Object Name -match '^\d{17}$' |
-  Sort-Object { (Get-ChildItem $_.FullName -Filter *.sav | Measure-Object LastWriteTime -Maximum).Maximum } -Descending | Select-Object -First 1
+  Sort-Object -Descending -Property `
+    { $v = Join-Path $_.FullName 'steam_autocloud.vdf'; if (Test-Path $v) { (Get-Item $v).LastWriteTime } else { [datetime]::MinValue } },
+    { $m = (Get-ChildItem $_.FullName -Filter *.sav | Measure-Object LastWriteTime -Maximum).Maximum; if ($m) { $m } else { [datetime]::MinValue } } |
+  Select-Object -First 1
 $sendPath = ''; $saveDir = ''
 if ($userDir) { $saveDir = $userDir.FullName }
 if ($Role -eq 'H') {
