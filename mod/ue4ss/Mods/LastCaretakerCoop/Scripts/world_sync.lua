@@ -377,6 +377,22 @@ local function register(a, isNew)
       byAddr[addr] = reg
       mobs:npcLoose(a)
     end
+    -- A module made during the session that did not count as "put down by this player" at the first look (the game
+    -- can turn its physics on a moment after creating it). Unshared, its sockets are unknown to the other PC and
+    -- no cable to it can be shared. Look again for a couple of seconds, and say once why it did not count.
+    if (k.module or k.box) and isNew and scanned2 and not onBoard(a) then
+      local id = idOf(a)
+      if id and not core:trusted(id) then
+        W.newWait = W.newWait or { n = 0 }
+        if not W.newWait[addr] and W.newWait.n < 30 then
+          W.newWait[addr], W.newWait.n = true, W.newWait.n + 1
+          local root, l = a:K2_GetRootComponent(), a:K2_GetActorLocation()
+          local phys = ok(root) and root:IsA(StaticFindObject("/Script/Engine.PrimitiveComponent")) and root:IsSimulatingPhysics(none())
+          log(string.format("new object not shared yet: %s, physics %s, %.0f cm from me", a:GetClass():GetFName():ToString(), tostring(phys), dist(l.X, l.Y, l.Z)))
+        end
+        return false
+      end
+    end
     return true
   end
   byAddr[addr] = reg
@@ -2413,7 +2429,7 @@ function api.grabbed()
   end)
 end
 
-function W.reset() modKey = {}; known, still, unknownSock, capacity = {}, {}, {}, {}; inHand, cableClass, shapeLog = nil, nil, 0 end
+function W.reset() modKey = {}; known, still, unknownSock, capacity = {}, {}, {}, {}; inHand, cableClass, shapeLog = nil, nil, 0; W.newWait = nil end
 local function reset()
   if core then log("world session closed") end
   if W.zones then try(W.zones.lost, W.zones) end
