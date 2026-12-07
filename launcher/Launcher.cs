@@ -344,7 +344,7 @@ namespace NotTheLastCaretaker
         {
             var t = F<TextBox>("JoinAddress").Text.Trim();
             string ip; int port;
-            if (!ParseAddress(t, out ip, out port)) { MessageBox.Show(win, "Type the host's address (for example 25.12.34.56) or the invite code they gave you.", "Not the Last Caretaker"); return; }
+            if (!ParseAddress(t, out ip, out port)) { MessageBox.Show(win, "Type the host's address (for example 25.12.34.56 or 0.tcp.ngrok.io:12345) or the invite code they gave you.", "Not the Last Caretaker"); return; }
             Join(ip, port, F<TextBox>("Password").Text.Trim());
         }
 
@@ -492,10 +492,27 @@ namespace NotTheLastCaretaker
                 ip = string.Join(".", Enumerable.Range(0, 4).Select(i => Convert.ToInt32(h.Substring(i * 2, 2), 16).ToString()));
                 return true;
             }
-            m = Regex.Match(t, "^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{2,5}))?$");
-            IPAddress a;
-            if (m.Success && IPAddress.TryParse(m.Groups[1].Value, out a)) { ip = a.ToString(); if (m.Groups[2].Success) port = int.Parse(m.Groups[2].Value); return true; }
-            return false;
+            if (t.StartsWith("NTLC-", StringComparison.OrdinalIgnoreCase)) return false; // a mistyped invite code, not a host name
+            // a pasted tunnel address, for example tcp://0.tcp.ngrok.io:12345
+            t = Regex.Replace(t, "^[A-Za-z][A-Za-z0-9+.\\-]*://", "").TrimEnd('/');
+            // numbers (10.0.0.5) or a host name (0.tcp.ngrok.io, my-pc), with an optional :port. Only letters, digits, dots and
+            // dashes get through, and never a leading dash: the result goes on the bridge's command line
+            const string label = "[A-Za-z0-9](?:[A-Za-z0-9\\-]{0,61}[A-Za-z0-9])?";
+            m = Regex.Match(t, "^(" + label + "(?:\\." + label + ")*)(?::(\\d{1,5}))?$");
+            if (!m.Success) return false;
+            var host = m.Groups[1].Value;
+            if (host.Length > 253) return false;
+            if (m.Groups[2].Success) { port = int.Parse(m.Groups[2].Value); if (port < 1 || port > 65535) { port = TcpPort; return false; } }
+            if (Regex.IsMatch(host, "^[0-9.]+$"))
+            {
+                // all numbers: it must be a full, valid IPv4 address
+                IPAddress a;
+                if (!Regex.IsMatch(host, "^\\d{1,3}(?:\\.\\d{1,3}){3}$") || !IPAddress.TryParse(host, out a)) { port = TcpPort; return false; }
+                ip = a.ToString();
+                return true;
+            }
+            ip = host.ToLowerInvariant();
+            return true;
         }
 
         void StartDiscovery()

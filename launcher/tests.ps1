@@ -16,7 +16,15 @@ $ip = $null; $port = 0
 Check 'code' ($L::ParseAddress('NTLC-19010203', [ref]$ip, [ref]$port)) 'True'; Check 'code ip' $ip '25.1.2.3'; Check 'code port' $port 27015
 Check 'ip' ($L::ParseAddress(' 10.0.0.5 ', [ref]$ip, [ref]$port)) 'True'; Check 'ip value' $ip '10.0.0.5'
 Check 'ip:port' ($L::ParseAddress('10.0.0.2:29000', [ref]$ip, [ref]$port)) 'True'; Check 'port' $port 29000
-Check 'bad' ($L::ParseAddress('hello', [ref]$ip, [ref]$port)) 'False'
+Check 'host:port' ($L::ParseAddress('0.tcp.ngrok.io:12345', [ref]$ip, [ref]$port)) 'True'; Check 'host value' $ip '0.tcp.ngrok.io'; Check 'host port' $port 12345
+Check 'pasted url' ($L::ParseAddress(' tcp://4.TCP.eu.ngrok.io:18044/ ', [ref]$ip, [ref]$port)) 'True'; Check 'url host' $ip '4.tcp.eu.ngrok.io'; Check 'url port' $port 18044
+Check 'host, no port' ($L::ParseAddress('my-pc.tail1234.ts.net', [ref]$ip, [ref]$port)) 'True'; Check 'default port' $port 27015
+Check 'pc name' ($L::ParseAddress('my-pc', [ref]$ip, [ref]$port)) 'True'; Check 'pc name value' $ip 'my-pc'
+Check 'bad' ($L::ParseAddress('hello world', [ref]$ip, [ref]$port)) 'False'
+Check 'bad chars' ($L::ParseAddress('host;calc', [ref]$ip, [ref]$port)) 'False'
+Check 'leading dash' ($L::ParseAddress('-Save.x', [ref]$ip, [ref]$port)) 'False'
+Check 'bad port' ($L::ParseAddress('example.com:99999', [ref]$ip, [ref]$port)) 'False'
+Check 'short ip' ($L::ParseAddress('10.5', [ref]$ip, [ref]$port)) 'False'
 Check 'bad ip' ($L::ParseAddress('999.1.1.1', [ref]$ip, [ref]$port)) 'False'
 Check 'bad code' ($L::ParseAddress('NTLC-12', [ref]$ip, [ref]$port)) 'False'
 

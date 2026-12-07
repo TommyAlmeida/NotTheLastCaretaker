@@ -8,7 +8,7 @@
 
 **"Different game versions".** Both PCs need the same version of the game: update the older one.
 
-**My friend is not in the launcher list.** Both launchers must be open on the same network (Wi-Fi, Hamachi or Radmin). Allow the launcher when Windows asks about private networks. On Tailscale, use the invite code.
+**My friend is not in the launcher list.** Both launchers must be open on the same network (Wi-Fi, Hamachi or Radmin). Allow the launcher when Windows asks about private networks. On Tailscale, use the invite code. With a tunnel such as ngrok (`ngrok tcp 27015` on the host), the friend types the address it shows, for example `0.tcp.ngrok.io:12345`, in "Join by address or code".
 
 **My friend has my backpack.** The save is a copy of the host's, so the friend starts with the same character.
 
