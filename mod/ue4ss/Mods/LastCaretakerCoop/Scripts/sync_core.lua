@@ -218,9 +218,16 @@ end
 function C:moverAdd(key, h) self.movers[key] = h end
 function C:moverRemove(key) self.movers[key] = nil end
 
-function C:modNew(key) self.modNewQ[key] = self.api.now() + 0.5 end
+-- fixed = built in place, not a loose object: it may still be the outline the player is aiming, so it is told
+-- only once it has stayed put for a second
+function C:modNew(key, fixed)
+  self.modNewQ[key] = self.api.now() + (fixed and 1 or 0.5)
+  self.modStill = self.modStill or {}
+  self.modStill[key] = fixed and { n = 0 } or nil
+end
 function C:modEnd(key, reason)
   self.modNewQ[key] = nil
+  if self.modStill then self.modStill[key] = nil end
   if reason ~= 0 then return end
   if self.modQuiet[key] then
     self.modQuiet[key] = nil
@@ -246,8 +253,25 @@ end
 function C:tickMods(now)
   for key, t in pairs(self.modNewQ) do
     if now >= t then
-      self.modNewQ[key] = nil
-      if self:sendMod(key) then self.modOwn[key] = true end
+      local st = self.modStill and self.modStill[key]
+      local h = st and self.movers[key]
+      local r = h and self.api.modDescribe and self.api.modDescribe(h)
+      local at = r and { tonumber(r.x), tonumber(r.y), tonumber(r.z), r.f or "" }
+      if st then
+        st.n = st.n + 1
+        local was = st.at
+        -- 3 cm of slack: on a boat the position is worked out from two moving things and never repeats exactly
+        local same = at and was and at[4] == was[4] and math.abs(at[1] - was[1]) < 3 and math.abs(at[2] - was[2]) < 3 and math.abs(at[3] - was[3]) < 3
+        if same then st.same = (st.same or 0) + 1 else st.same, st.at = 0, at end
+      end
+      -- still moving, or not registered yet: look again in half a second; after two minutes it is sent as it is
+      if st and st.n < 240 and (st.same < 2 or not at) then
+        self.modNewQ[key] = now + 0.5
+      else
+        self.modNewQ[key] = nil
+        if self.modStill then self.modStill[key] = nil end
+        if self:sendMod(key) then self.modOwn[key] = true end
+      end
     end
   end
   local due = {}

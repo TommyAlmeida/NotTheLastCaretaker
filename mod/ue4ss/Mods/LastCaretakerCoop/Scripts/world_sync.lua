@@ -334,10 +334,15 @@ local function register(a, isNew)
     local id = idOf(a)
     local root = a:K2_GetRootComponent()
     local l = a:K2_GetActorLocation()
-    if id and (not core:trusted(id) or not core.seen[id]) and scanned2 and ok(root) and root:IsA(StaticFindObject("/Script/Engine.PrimitiveComponent")) and root:IsSimulatingPhysics(none())
-      and dist(l.X, l.Y, l.Z) < NEW_RADIUS then
-      modKey[addr] = "new" .. core.tag .. id .. ":" .. a:GetClass():GetFName():ToString()
-      core:modNew(modKey[addr])
+    if id and (not core:trusted(id) or not core.seen[id]) and scanned2 and ok(root) and dist(l.X, l.Y, l.Z) < NEW_RADIUS then
+      -- A loose object the player put down, or something built in place (cable extender, solar panel): the second
+      -- kind has no physics. Only ids made during this session count for it, so nothing loaded from the save does.
+      local loose = root:IsA(StaticFindObject("/Script/Engine.PrimitiveComponent")) and root:IsSimulatingPhysics(none())
+      if loose or not core:trusted(id) then
+        modKey[addr] = "new" .. core.tag .. id .. ":" .. a:GetClass():GetFName():ToString()
+        core:modNew(modKey[addr], not loose)
+        if not loose then log("built in place, shared once it stays put: " .. a:GetClass():GetFName():ToString()) end
+      end
     end
   end
   if k.box then
@@ -2523,6 +2528,15 @@ function api.modSpawn(key, r)
     if not ok(a) then log("spawn failed"); return end
     modKey[a:GetAddress()] = key
     log("put down by the other player: " .. a:GetFName():ToString())
+    -- built in place on a boat: nothing but the boat can carry it along, so it is fixed to it
+    pcall(function()
+      local t = r.f and boatPose(r.f)
+      local root = a:K2_GetRootComponent()
+      if t and ok(root) and not (root:IsA(StaticFindObject("/Script/Engine.PrimitiveComponent")) and root:IsSimulatingPhysics(none())) then
+        a:K2_AttachToActor(t.a, none(), 1, 1, 1, false)
+        log("fixed to the boat: " .. a:GetFName():ToString())
+      end
+    end)
     if not byAddr[a:GetAddress()] then register(a, false) end
   end)
 end
