@@ -1811,6 +1811,161 @@ local function writeTime(v)
   end
 end
 
+-- ---------- weather zones and the world clock (weather.lua) ----------
+-- Kept inside W: this file is close to Lua's limit of 200 local variables.
+W.Weather = require("weather")
+W.wa = { now = os.clock, log = function(s) log(s) end, spawners = {}, zoneLog = 0 }
+function W.wa.connected() return core and core.connected or false end
+function W.wa.send(...) if core and core.connected then Net.send(table.concat({ ... }, "\t")) end end
+function W.wa.addr(a) return (try(function() if ok(a) then return a:GetAddress() end end)) end
+function W.wa.alive(a) return (try(function() return ok(a) and not dying(a) end)) or false end
+-- the zones the game spawned while playing or restored from the save, not the ones that are part of the map
+function W.wa.zones()
+  local out = {}
+  for _, a in pairs(FindAllOf("WeatherVolumeActor_C") or {}) do
+    try(function()
+      if ok(a) and not dying(a) and not a:HasAnyFlags(RF_WAS_LOADED) then out[#out + 1] = a end
+    end)
+  end
+  return out
+end
+function W.wa.read(a)
+  return (try(function()
+    if not ok(a) or dying(a) then return end
+    local vol = a.Volume
+    if not ok(vol) then return end
+    local cls = path(a:GetClass())
+    if not cls:match("^/Game/[%w_/%.%-]+$") then return end
+    local function n(v) return tonumber(v) or 0 end
+    local function ref(o)
+      if not ok(o) then return end
+      local p = path(o)
+      if #p < 300 and p:match("^/[%w_/%.%-]+$") then return p end
+    end
+    local l = a:K2_GetActorLocation()
+    local z = { id = a:GetFName():ToString():gsub("[^%w_%-]", "_"):sub(1, 80), class = cls, x = l.X, y = l.Y, z = l.Z,
+      radius = n(vol.Radius), height = n(vol.Height), range = n(vol.InterpolationRange), priority = n(vol.Priority),
+      multiplier = n(vol.Multiplier), mask = math.floor(n(vol.WeatherMask)) % 256, time = n(a.CurrentTime),
+      length = n(a.CurveLengthSeconds), scale = n(a.CurveMultiplier), dynamic = a.Dynamic == true,
+      preset = ref(vol.WeatherPreset), curve = ref(a.WeatherCurve), climate = {}, wind = {} }
+    for i, name in ipairs(CLIMATE) do z.climate[i] = n(vol.Climate[name]) end
+    for i, name in ipairs(WIND) do z.wind[i] = n(vol.Wind[name]) end
+    return z
+  end))
+end
+function W.wa.fill(a, z)
+  local vol = a.Volume
+  if ok(vol) then
+    local p = z.preset and asset(z.preset)
+    if p then vol.WeatherPreset = p end
+    vol.Radius, vol.Height, vol.InterpolationRange, vol.Priority, vol.Multiplier = z.radius, z.height, z.range, z.priority, z.multiplier
+    vol.WeatherMask = z.mask
+    for i, name in ipairs(CLIMATE) do vol.Climate[name] = z.climate[i] end
+    for i, name in ipairs(WIND) do vol.Wind[name] = z.wind[i] end
+  end
+  local cv = z.curve and asset(z.curve)
+  if cv then a.WeatherCurve = cv end
+  a.Dynamic, a.CurveLengthSeconds, a.CurveMultiplier, a.CurrentTime = z.dynamic, z.length, z.scale, z.time
+end
+function W.wa.spawn(z)
+  return (try(function()
+    if not ok(world) then return end
+    local c = asset(z.class)
+    if not ok(c) then
+      log("weather: zone class not found here: " .. z.class)
+      return
+    end
+    -- like the game's own spawner: the zone gets its values before it starts, so it registers with the right preset
+    local a
+    pcall(function()
+      local gs = StaticFindObject(STATICS)
+      local t = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = z.x, Y = z.y, Z = z.z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+      a = gs:BeginDeferredActorSpawnFromClass(world, c, t, 1, nil, 0)
+      if ok(a) then
+        pcall(W.wa.fill, a, z)
+        a = gs:FinishSpawningActor(a, t, 0)
+      end
+    end)
+    local how = "before it started"
+    if not ok(a) then
+      a = world:SpawnActor(c, { X = z.x, Y = z.y, Z = z.z }, Rot.make(0, 0, 0))
+      how = "after it started"
+    end
+    if not ok(a) then
+      log("weather: the game refused to create a zone")
+      return
+    end
+    local good, err = pcall(W.wa.fill, a, z)
+    if not good then
+      log("weather: zone values not accepted: " .. tostring(err))
+      pcall(function() a:K2_DestroyActor() end)
+      return
+    end
+    pcall(function() a:ForceUpdate() end)
+    if W.wa.zoneLog < 12 then
+      W.wa.zoneLog = W.wa.zoneLog + 1
+      log(string.format("weather zone copied from the host (%s): %s, radius %.0f, rain %.2f, thunder %.2f, clouds %.2f, strength %.2f",
+        how, (z.preset or "no preset"):match("[^/%.]+$") or "?", z.radius, z.climate[4], z.climate[5], z.climate[6], z.multiplier))
+    end
+    return a
+  end))
+end
+function W.wa.write(a, z)
+  try(function()
+    if not ok(a) or dying(a) then return end
+    local l = a:K2_GetActorLocation()
+    if (l.X - z.x) ^ 2 + (l.Y - z.y) ^ 2 + (l.Z - z.z) ^ 2 > 100 * 100 then
+      a:K2_TeleportTo({ X = z.x, Y = z.y, Z = z.z }, Rot.make(0, 0, 0))
+    end
+    local vol = a.Volume
+    if ok(vol) then
+      if math.abs(vol.Radius - z.radius) > 1 then vol.Radius = z.radius end
+      if math.abs(vol.Priority - z.priority) > 0.001 then vol.Priority = z.priority end
+    end
+    if math.abs(a.CurrentTime - z.time) > 3 then a.CurrentTime = z.time end
+    if math.abs(a.CurveMultiplier - z.scale) > 0.001 then a.CurveMultiplier = z.scale end
+    if math.abs(a.CurveLengthSeconds - z.length) > 0.5 then a.CurveLengthSeconds = z.length end
+  end)
+end
+function W.wa.destroy(a)
+  try(function() if ok(a) and not dying(a) then a:K2_DestroyActor() end end)
+end
+-- the game's random weather spawners make nothing new while this PC follows the host
+function W.wa.stopSpawning()
+  for _, s in pairs(FindAllOf("BP_DynamicWeatherSpawner_C") or {}) do
+    try(function()
+      if not ok(s) then return end
+      local ad = s:GetAddress()
+      if not W.wa.spawners[ad] then W.wa.spawners[ad] = { s = s, n = s.MaxActive } end
+      s.MaxActive = 0
+    end)
+  end
+end
+function W.wa.resumeSpawning()
+  for _, e in pairs(W.wa.spawners) do
+    try(function() if ok(e.s) then e.s.MaxActive = e.n end end)
+  end
+  W.wa.spawners = {}
+end
+function W.wa.clock()
+  return (try(function()
+    local t = FindFirstOf("BP_PersistentWorldTime_C")
+    if ok(t) then return tonumber(t.WorldTime) end
+  end))
+end
+function W.wa.setClock(v)
+  try(function()
+    local t = FindFirstOf("BP_PersistentWorldTime_C")
+    if ok(t) then t.WorldTime = v end
+  end)
+end
+function W.wa.shiftClock(d)
+  try(function()
+    local t = FindFirstOf("BP_PersistentWorldTime_C")
+    if ok(t) then t.TimeOffset = t.TimeOffset + d end
+  end)
+end
+
 local floaters, floatNext, floatScan, floatLog = {}, 0, 0, false
 local function scanFloaters()
   local cls = StaticFindObject("/Script/Water.BuoyancyComponent")
@@ -2238,6 +2393,8 @@ end
 function W.reset() modKey = {}; known, still, unknownSock, capacity = {}, {}, {}, {}; inHand, cableClass, shapeLog = nil, nil, 0 end
 local function reset()
   if core then log("world session closed") end
+  if W.zones then try(W.zones.lost, W.zones) end
+  W.zones = nil
   core, since, byAddr, class, queue, scanned, scanned2, subsystem = nil, nil, {}, {}, {}, false, false, nil
   sockKey, held, cables, allCables, moduleClass, sockClass = {}, {}, {}, {}, nil, nil
   W.reset()
@@ -2400,9 +2557,11 @@ function W.tick(p, w, onPeer, vehicle)
     boxes = Boxes.new(xa)
     boats = Boats.new(ba)
     power = Power.new(pa)
+    W.zones = W.Weather.new(W.wa)
     Net.discard()
   end
   core.tag = Net.role
+  W.zones.host = Net.role == "H"
   mobs.host = Net.role == "H"
   boats.host = Net.role == "H"
   boxes.host = boats.host
@@ -2440,6 +2599,10 @@ function W.tick(p, w, onPeer, vehicle)
       local f = {}
       for v in (l:sub(3) .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = v end
       try(W.extraReceive, k, f)
+    elseif t == "k\t" then
+      local f = {}
+      for v in (l .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = v end
+      if W.zones then try(W.zones.receive, W.zones, f) end
     elseif t:sub(2) == "\t" and Mobs.types[k] then
       local f = {}
       for v in (l:sub(3) .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = v end
@@ -2466,6 +2629,8 @@ function W.tick(p, w, onPeer, vehicle)
     end
   end
   try(mobs.tick, mobs)
+  try(W.zones.tick, W.zones)
+  if not core.connected and W.zones.stopped then try(W.zones.lost, W.zones) end
   try(W.extras, now)
   if not core.connected and next(helms) then
     for _, e in pairs(helms) do
