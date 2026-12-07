@@ -73,6 +73,28 @@ function M:localBurst(key, e)
   self:openEvent(key, e.pos, true)
   self.api.send("G", key)
 end
+-- The sack burst on both PCs at the same moment: each took its monsters as its own and gave them the same ids,
+-- so a kill here removed a different monster there. The host's are the real ones: mine become copies that pair
+-- with the host's by position, and the ones left over are removed like any surplus.
+function M:yieldEvent(key, e)
+  local prefix, moved = key .. "#", {}
+  for pk, id in pairs(self.mine) do
+    if id:sub(1, #prefix) == prefix then moved[#moved + 1] = pk end
+  end
+  local ev = self.events[key]
+  if #moved == 0 and not (ev and ev.owner) then return end
+  if not ev then
+    ev = { pos = e.pos, n = 0, free = {} }
+    self.events[key] = ev
+  end
+  ev.owner, ev.t = false, self.api.now()
+  for _, pk in ipairs(moved) do
+    local id = self.mine[pk]
+    self.mine[pk], self.idOf[id], self.last[id] = nil, nil, nil
+    ev.free[#ev.free + 1] = pk
+  end
+  self.api.log("egg burst on both PCs at once: " .. #moved .. " monsters here now follow the host's")
+end
 function M:tickEggs(now)
   for key, e in pairs(self.eggs) do
     local d = self.api.eggDead(e.h)
@@ -299,6 +321,8 @@ function M:receive(f)
       e.dead, e.remote = true, self.api.now()
       local ev = self.events[id]
       if not ev then self:openEvent(id, e.pos, false) end
+    elseif not self.host then
+      self:yieldEvent(id, e)
     end
     if e then e.hit = nil end
   elseif t == "Z" then
