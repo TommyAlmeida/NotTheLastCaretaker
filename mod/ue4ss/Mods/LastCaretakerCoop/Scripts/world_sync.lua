@@ -1696,6 +1696,15 @@ function ma.npcAlive(a)
     return a:IsAlive() and true or false
   end))
 end
+-- dead even if the game is already removing it (npcAlive answers "unknown" for an actor on its way out)
+function ma.npcDead(a)
+  return (try(function()
+    if not ok(a) then return false end
+    local s = a.SurvivalComponent
+    if ok(s) and s.bIsDead then return true end
+    return not a:IsAlive()
+  end)) or false
+end
 function ma.npcPose(a)
   return (try(function()
     if not ok(a) or dying(a) or not ok(pawn) then return end
@@ -1848,6 +1857,108 @@ local function writeTime(v)
     timeLog = timeLog + 1
     log(string.format("time of day from the host: %.3f -> %.3f (now %.3f)", before, v, ws.CurrentWorldState.Time.TimeOfDay))
   end
+end
+
+-- ---------- quests (quests.lua) ----------
+W.Quests = require("quests")
+W.qa = { now = os.clock, log = function(s) log(s) end, byId = {}, list = nil }
+function W.qa.connected() return core and core.connected or false end
+function W.qa.send(...) if core and core.connected then Net.send(table.concat({ ... }, "\t")) end end
+function W.qa.sub()
+  local s = W.qa.subsystem
+  if not ok(s) then
+    s = FindFirstOf("VoyageQuestSubsystem")
+    W.qa.subsystem, W.qa.list = s, nil
+  end
+  if ok(s) and ok(W.controller) then return s, W.controller end
+end
+function W.qa.unwrap(v)
+  if type(v) == "userdata" and v.type and v:type() == "RemoteUnrealParam" then return v:get() end
+  return v
+end
+-- every quest the game knows, with its path; listed once (the list does not change during a session)
+function W.qa.quests(sub)
+  if W.qa.list then return W.qa.list end
+  local l, seen = {}, {}
+  local function add(q)
+    q = W.qa.unwrap(q)
+    if not ok(q) then return end
+    local id = path(q)
+    if seen[id] or not id:match("^/[%w_/%.%-]+$") then return end
+    seen[id] = true
+    l[#l + 1] = { q = q, id = id }
+    W.qa.byId[id] = q
+  end
+  try(function() sub.Quests:ForEach(function(_, v) add(v) end) end)
+  try(function()
+    sub.QuestObjects:ForEach(function(_, v)
+      local o = W.qa.unwrap(v)
+      if ok(o) then add(o:GetQuest()) end
+    end)
+  end)
+  if #l == 0 then return l end
+  W.qa.list = l
+  log("quests: " .. #l .. " known to the game")
+  return l
+end
+function W.qa.snapshot()
+  return (try(function()
+    local sub, pc = W.qa.sub()
+    if not sub then return end
+    local out = {}
+    for _, e in ipairs(W.qa.quests(sub)) do
+      if ok(e.q) then
+        local s = sub:GetQuestStatus(pc, e.q)
+        if type(s) == "number" and s >= 3 and s <= 8 then
+          local q = { s = s, t = {} }
+          if s ~= 6 then
+            local o = sub:GetQuestObject(pc, e.q)
+            if ok(o) then
+              e.q.Tasks:ForEach(function(k)
+                local i = W.qa.unwrap(k)
+                if type(i) == "number" and o:IsTaskCompleted(i) then q.t[i] = true end
+              end)
+            end
+          end
+          out[e.id] = q
+        end
+      else
+        W.qa.list = nil
+      end
+    end
+    return out
+  end))
+end
+function W.qa.find(id)
+  local q = W.qa.byId[id]
+  if not ok(q) then
+    q = StaticFindObject(id)
+    if ok(q) then W.qa.byId[id] = q end
+  end
+  if ok(q) then return q end
+end
+function W.qa.start(id, n)
+  try(function()
+    local sub, pc = W.qa.sub()
+    local q = sub and W.qa.find(id)
+    if not q then return end
+    -- two ways in: the normal start, then the bare one if the game refused (prerequisites it thinks are missing)
+    if n == 1 then sub:StartQuest(pc, q, {}) else sub:BeginQuest(pc, q) end
+  end)
+end
+function W.qa.completeTask(id, i)
+  try(function()
+    local sub, pc = W.qa.sub()
+    local q = sub and W.qa.find(id)
+    if q then sub:CompleteTask(pc, q, i) end
+  end)
+end
+function W.qa.complete(id)
+  try(function()
+    local sub, pc = W.qa.sub()
+    local q = sub and W.qa.find(id)
+    if q then sub:CompleteQuest(pc, q, true) end
+  end)
 end
 
 -- ---------- weather zones and the world clock (weather.lua) ----------
@@ -2433,7 +2544,8 @@ function W.reset() modKey = {}; known, still, unknownSock, capacity = {}, {}, {}
 local function reset()
   if core then log("world session closed") end
   if W.zones then try(W.zones.lost, W.zones) end
-  W.zones = nil
+  W.zones, W.quests = nil, nil
+  W.qa.subsystem, W.qa.list, W.qa.byId = nil, nil, {}
   core, since, byAddr, class, queue, scanned, scanned2, subsystem = nil, nil, {}, {}, {}, false, false, nil
   sockKey, held, cables, allCables, moduleClass, sockClass = {}, {}, {}, {}, nil, nil
   W.reset()
@@ -2496,6 +2608,20 @@ function W.start()
     allCables[addr] = nil
     if reg.pid then core:itemEnd(reg.pid, why, try(label, ctx:get())) end
   end)
+  -- a creature's death, the moment it happens: the regular look can miss it when the game removes the body at once
+  do
+    local good, err = pcall(RegisterHook, "/Script/Voyage.VoyageBaseCharacter:OnSurvivalDeath", function(ctx)
+      try(function()
+        if not mobs then return end
+        local a = ctx:get()
+        if not ok(a) then return end
+        local addr = a:GetAddress()
+        local reg = byAddr[addr]
+        mobs:npcDied(addr, reg and reg.npc or nil)
+      end)
+    end)
+    if not good then log("hook OnSurvivalDeath not available: " .. tostring(err)) end
+  end
   for _, fn in ipairs({ "OnFabricationStarted", "OnFabricationFinished", "OnFabricationCancelled", "OnFabricationPaused", "OnFabricationResumed" }) do
     local good, err = pcall(RegisterHook, "/Script/Voyage.VoyageFabricator:" .. fn, function(ctx) try(W.fabEvent, ctx:get(), fn) end)
     if not good then log("hook " .. fn .. " not available: " .. tostring(err)) end
@@ -2597,6 +2723,7 @@ function W.tick(p, w, onPeer, vehicle)
     boats = Boats.new(ba)
     power = Power.new(pa)
     W.zones = W.Weather.new(W.wa)
+    W.quests = W.Quests.new(W.qa)
     Net.discard()
   end
   core.tag = Net.role
@@ -2642,6 +2769,10 @@ function W.tick(p, w, onPeer, vehicle)
       local f = {}
       for v in (l .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = v end
       if W.zones then try(W.zones.receive, W.zones, f) end
+    elseif t == "q\t" then
+      local f = {}
+      for v in (l .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = v end
+      if W.quests then try(W.quests.receive, W.quests, f) end
     elseif t:sub(2) == "\t" and Mobs.types[k] then
       local f = {}
       for v in (l:sub(3) .. "\t"):gmatch("([^\t]*)\t") do f[#f + 1] = v end
@@ -2669,6 +2800,7 @@ function W.tick(p, w, onPeer, vehicle)
   end
   try(mobs.tick, mobs)
   try(W.zones.tick, W.zones)
+  if W.quests then try(W.quests.tick, W.quests) end
   if not core.connected and W.zones.stopped then try(W.zones.lost, W.zones) end
   try(W.extras, now)
   if not core.connected and next(helms) then

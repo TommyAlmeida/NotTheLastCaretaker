@@ -227,8 +227,22 @@ end
 function M:npcAdd(key, h) self.npcs[key] = { h = h, alive = self.api.npcAlive(h) } end
 function M:npcRemove(key)
   local n = self.npcs[key]
+  -- Removed by the game before the regular look saw it dead (a shark is gone at once): it was a death, not a
+  -- creature that walked out of range. Told as such, or the other PC keeps it alive, or makes it again.
+  if n and n.alive and self.api.npcDead and self.api.npcDead(n.h) then self:npcDied(nil, key) end
   self.npcs[key] = nil
   if n and n.loose and self.host and n.alive then self.api.send("o", key) end
+end
+-- this creature died here: from the game's death event, or noticed by the regular look
+function M:npcDied(addr, key)
+  local id = key or (addr and self.looseOf[addr])
+  if not id or id == "own" then return end
+  local n = self.npcs[id]
+  if not n or not n.alive then return end
+  n.alive = false
+  self:lootWindow(self.api.pos(n.h))
+  self.api.send("Y", id)
+  if n.loose and not self.host then self.gone[id] = true end -- the host still streams it for a moment: no new copy
 end
 -- Monsters without a fixed id (born from sacks or random spawners): each PC makes different ones.
 -- The host's are the real ones and appear on the friend as copies; the friend's own are removed when they are
@@ -273,9 +287,7 @@ function M:tickNpcs(now)
   for key, n in pairs(self.npcs) do
     local a = self.api.npcAlive(n.h)
     if a == false and n.alive then
-      n.alive = false
-      self:lootWindow(self.api.pos(n.h))
-      self.api.send("Y", key)
+      self:npcDied(nil, key)
     elseif a == true then
       n.alive = true
       if self.host then
